@@ -1,0 +1,117 @@
+﻿Andaaz Se — MVP Feature Specification
+Project: Andaaz Se
+Hackathon: WeMakeDevs AWS Winter Hacks 2026
+Development mode: Solo developer
+Initial approach: Audio-first
+Status: Feature scope frozen — 18 December 2026
+1. Product Vision
+Andaaz Se converts informal, experience-based cooking instructions into structured, reproducible recipes.
+It preserves the original cook's expressions and techniques while allowing a family member to calibrate subjective measurements such as "thoda sa", "mutthi bhar" and "itna".
+The central idea is personalized cooking measurement calibration.
+
+2. Tier 1 — Core MVP (Must Ship)
+All eight features are mandatory.
+#
+Feature
+Description
+1
+Audio upload
+Upload cooking audio and generate a timestamped Hinglish transcript.
+2
+Ambiguous-cue detection
+Identify phrases such as "thoda sa", "itna", "aise" and "mutthi bhar".
+3
+Calibration review
+Play the relevant 5-second audio clip. Helper selects the intended quantity and unit. Optional reference photo as thumbnail only.
+4
+Speaker calibration profile
+Store confirmed phrase-to-quantity mappings per speaker, considering ingredient and unit.
+5
+Structured recipe
+Generate ingredients and ordered steps. Resolve calibrated cues and retain uncalibrated quantities as approximate.
+6
+Spoken visual checkpoints
+Preserve cooking cues such as "carrots soft before the milk".
+7
+Dadi said → We understood
+Display original audio, interpreted instruction and Calibrated / Approximate status.
+8
+First-timer cooking mode
+One cooking instruction per screen.
+Calibration data model
+A calibration entry should contain:
+    • Speaker identifier
+    • Original phrase
+    • Ingredient
+    • Confirmed quantity
+    • Unit
+Important limitations:
+    • The system does not independently measure ingredient weight.
+    • Quantities are supplied by the helper, optionally using an external weighing scale.
+    • One calibration does not guarantee exact quantities across all cooking contexts.
+    • Existing calibrations can be explicitly updated.
+
+3. Tier 2 — Live Mode (Conditional)
+Decision checkpoint: Saturday, 19 December, 2 PM.
+Features:
+    1. Chunked near-real-time transcription.
+    2. Detect ambiguous phrases during recording.
+    3. Send a notification to the helper's device.
+    4. Example: "'Thoda sa' heard — tap to log."
+    5. Allow the helper to select "Ask later" and send the phrase to the calibration review queue.
+    6. Deduplicate prompts so each phrase is requested only once per speaker during a recording.
+Go/no-go condition:
+Tier 1 must work end-to-end on real cooking audio by Saturday, 2 PM.
+If it doesn't, Tier 2 is dropped entirely.
+
+4. Tier 3 — Checkpoint Confirmation (Conditional)
+Decision checkpoint: Sunday, 20 December, 12 PM.
+Feature:
+    • Cook uploads a photo of their pan.
+    • Vision model compares it against Dadi's reference frame.
+    • System attempts to confirm whether the cooking checkpoint has been reached.
+Go/no-go condition:
+Must work reliably on at least two different cooking cues.
+Otherwise, drop Tier 3.
+
+5. Explicitly Out of Scope
+The following will not be implemented:
+    • Authentication
+    • Recipe library
+    • Recipe sharing
+    • PDF export
+    • Multiple-dish management
+    • Hindi/English language toggle
+    • Unit normalization
+    • Cooking timers
+Video processing is excluded from Tier 1. Initial development is strictly audio-first.
+
+6. Technical Design Principles
+    1. Transcription must sit behind a replaceable interface. AWS Transcribe and Whisper should be interchangeable.
+    2. Vision must sit behind a replaceable interface. Bedrock and Gemini should be interchangeable.
+    3. Avoid provider-specific dependencies throughout the business logic.
+    4. Preserve original Hinglish transcription alongside interpreted instructions.
+    5. Never silently invent quantities or cooking instructions.
+    6. Clearly distinguish calibrated, approximate and inferred information.
+
+7. Known Limitations
+    • A single calibration per phrase is not an exact universal measurement.
+    • Subjective expressions depend on ingredient and context.
+    • Audio cannot reliably establish visual cooking states.
+    • Vision-based weight estimation is not assumed to be accurate.
+    • Calibration represents human-confirmed interpretation, not objective measurement.
+
+8. Final MVP Definition
+The MVP is considered complete when a user can:
+    1. Upload a real cooking recording.
+    2. Obtain a timestamped Hinglish transcript.
+    3. Review detected ambiguous phrases.
+    4. Calibrate their quantities.
+    5. Generate a structured recipe using the speaker profile.
+    6. Trace each instruction back to its original audio.
+    7. Follow the recipe through the first-timer interface.
+Priority: A reliable, complete Tier 1 experience takes precedence over every Tier 2 and Tier 3 feature.
+
+Scope freeze date: 18 December 2026
+Project principle: Build the core experience end-to-end before expanding functionality.
+
