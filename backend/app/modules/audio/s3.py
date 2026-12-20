@@ -25,6 +25,7 @@ class S3AudioService:
                 "Bucket": self.bucket_name,
                 "Key": key,
                 "ContentType": content_type,
+                "ContentLength": file_size_bytes,
                 "Metadata": {"file-size-bytes": str(file_size_bytes)},
             },
             ExpiresIn=expires_in,

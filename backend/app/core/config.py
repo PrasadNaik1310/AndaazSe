@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/andaaz_se"
     log_level: str = "INFO"
     aws_region: str = "ap-south-1"
+    transcribe_language_code: str = "hi-IN"
     s3_bucket_name: str | None = None
     max_audio_file_size_bytes: int = 50 * 1024 * 1024
     s3_presigned_url_expiry_seconds: int = 900
