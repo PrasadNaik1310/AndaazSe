@@ -30,6 +30,21 @@ class CueOut(BaseModel):
     status: str
     transcript_segment_id: uuid.UUID
     calibration_version_id: uuid.UUID | None
+    start_ms: int
+    end_ms: int
+    confidence: float = Field(
+        description=(
+            "Confidence in deterministic cue matching; 1.0 is a direct rule match, "
+            "not an LLM probability."
+        )
+    )
+
+
+class CueDetectionOut(BaseModel):
+    recording_id: uuid.UUID
+    detected: bool
+    message: str
+    cues: list[CueOut]
 
 
 class CueDetailOut(CueOut):

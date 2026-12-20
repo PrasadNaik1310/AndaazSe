@@ -10,7 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.models import AmbiguityCue, Recording, TranscriptSegment
 from app.modules import statuses
-from app.modules.cue_detection.detector import detect_cues, extract_context, find_ingredients
+from app.modules.cue_detection.detector import (
+    DetectedCue,
+    detect_cues,
+    extract_context,
+    find_ingredients,
+    normalize_phrase,
+)
 
 
 @dataclass(frozen=True)
@@ -19,6 +25,48 @@ class CueContext:
 
     ingredient: str | None
     context_key: str | None
+
+
+@dataclass(frozen=True)
+class LocatedCue:
+    """A match in the joined transcript, mapped back to its word-level segments."""
+
+    cue: DetectedCue
+    start_segment: TranscriptSegment
+    end_segment: TranscriptSegment
+
+
+def detect_recording_cues(db: Session, recording_id: uuid.UUID) -> list[LocatedCue]:
+    """Scan all segment text as one transcript and retain the match's source span.
+
+    AWS commonly stores one word per segment. Joining with spaces allows phrases to cross
+    those boundaries while the offsets still map back to the original audio segments.
+    """
+    return _locate_cues(ordered_segments(db, recording_id))
+
+
+def _locate_cues(segments: list[TranscriptSegment]) -> list[LocatedCue]:
+    if not segments:
+        return []
+    text_parts: list[str] = []
+    ranges: list[tuple[int, int, TranscriptSegment]] = []
+    cursor = 0
+    for segment in segments:
+        if text_parts:
+            cursor += 1
+        start = cursor
+        text_parts.append(segment.original_text)
+        cursor += len(segment.original_text)
+        ranges.append((start, cursor, segment))
+    full_text = " ".join(text_parts)
+    located: list[LocatedCue] = []
+    for cue in detect_cues(full_text):
+        first = next((s for start, end, s in ranges if start <= cue.start < end), None)
+        last = next((s for start, end, s in ranges if start < cue.end <= end), None)
+        if first is None or last is None:
+            continue
+        located.append(LocatedCue(cue, first, last))
+    return located
 
 
 def ordered_segments(db: Session, recording_id: uuid.UUID) -> list[TranscriptSegment]:
@@ -40,23 +88,24 @@ def detect_and_store_cues(db: Session, recording_id: uuid.UUID) -> list[Ambiguit
     if db.get(Recording, recording_id) is None:
         raise LookupError("recording not found")
     existing = {
-        (c.transcript_segment_id, c.phrase)
+        (c.transcript_segment_id, normalize_phrase(c.phrase))
         for c in db.scalars(select(AmbiguityCue).where(AmbiguityCue.recording_id == recording_id))
     }
-    for segment in ordered_segments(db, recording_id):
-        for cue in detect_cues(segment.original_text):
-            if (segment.id, cue.phrase) in existing:
-                continue
-            existing.add((segment.id, cue.phrase))
-            db.add(
-                AmbiguityCue(
-                    recording_id=recording_id,
-                    transcript_segment_id=segment.id,
-                    phrase=cue.phrase,
-                    category=cue.category,
-                    status=statuses.CUE_UNRESOLVED,
-                )
+    for located in detect_recording_cues(db, recording_id):
+        cue = located.cue
+        cue_key = (located.start_segment.id, cue.phrase_key)
+        if cue_key in existing:
+            continue
+        existing.add(cue_key)
+        db.add(
+            AmbiguityCue(
+                recording_id=recording_id,
+                transcript_segment_id=located.start_segment.id,
+                phrase=cue.phrase,
+                category=cue.category,
+                status=statuses.CUE_UNRESOLVED,
             )
+        )
     db.commit()
     return list_cues(db, recording_id)
 
@@ -87,8 +136,12 @@ def cue_context(cue: AmbiguityCue) -> CueContext:
     text = cue.transcript_segment.original_text
     ingredient: str | None = None
     context: str | None = None
-    for detected in detect_cues(text):
-        if detected.phrase == cue.phrase:
+    segments = sorted(cue.recording.transcript_segments, key=lambda segment: segment.start_ms)
+    for located in _locate_cues(segments):
+        detected = located.cue
+        if located.start_segment.id == cue.transcript_segment_id and normalize_phrase(
+            detected.phrase
+        ) == normalize_phrase(cue.phrase):
             ingredient, context = detected.ingredient, detected.context_key
             break
     else:
@@ -96,3 +149,14 @@ def cue_context(cue: AmbiguityCue) -> CueContext:
         ingredient = mentions[0].ingredient if mentions else None
         context = extract_context(text)
     return CueContext(ingredient, context or recording_context(cue.recording))
+
+
+def cue_audio_bounds(cue: AmbiguityCue) -> tuple[int, int]:
+    """Return the complete matched phrase's audio interval from its source segments."""
+    segments = sorted(cue.recording.transcript_segments, key=lambda segment: segment.start_ms)
+    for located in _locate_cues(segments):
+        if located.start_segment.id == cue.transcript_segment_id and normalize_phrase(
+            located.cue.phrase
+        ) == normalize_phrase(cue.phrase):
+            return located.start_segment.start_ms, located.end_segment.end_ms
+    return cue.transcript_segment.start_ms, cue.transcript_segment.end_ms

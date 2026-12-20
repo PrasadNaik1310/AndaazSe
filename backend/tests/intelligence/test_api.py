@@ -5,7 +5,9 @@ def test_end_to_end_calibrate_and_generate(api, db):
     recording = make_recording(db)
     rid = recording.id
 
-    cues = api.post(f"/api/v1/recordings/{rid}/cues/detect").json()
+    detection = api.post(f"/api/v1/recordings/{rid}/cues/detect").json()
+    assert detection["detected"] is True
+    cues = detection["cues"]
     thoda = next(c for c in cues if c["phrase"] == "thoda sa")
     assert thoda["status"] == "UNRESOLVED" and thoda["ingredient"] == "sugar"
     assert thoda["context"] == "sweet"
@@ -71,6 +73,18 @@ def test_end_to_end_calibrate_and_generate(api, db):
     step = mode["steps"][1]
     ev = api.get(f"/api/v1/recipes/{recipe_id}/steps/{step['step_id']}/evidence").json()
     assert ev["evidence"][0]["clip_end_ms"] > ev["evidence"][0]["clip_start_ms"]
+
+
+def test_empty_cue_detection_is_successful_and_explicit(api, db):
+    recording = make_recording(db, lines=["पानी को पांच मिनट उबालो और नमक डालो।"])
+    response = api.post(f"/api/v1/recordings/{recording.id}/cues/detect")
+    assert response.status_code == 200
+    assert response.json() == {
+        "recording_id": str(recording.id),
+        "detected": False,
+        "message": "No ambiguous instructions detected.",
+        "cues": [],
+    }
 
 
 def test_not_found_uses_error_envelope(api):

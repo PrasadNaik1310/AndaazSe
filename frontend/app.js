@@ -529,7 +529,8 @@ async function loadCues() {
   }
   // detect is idempotent, so this also covers a pipeline that hasn't run cue detection yet
   const { data } = await api("POST", `/recordings/${state.recordingId}/cues/detect`);
-  state.cues = data;
+  state.cues = data.cues || [];
+  state.cueDetectionMessage = data.message;
   if (state.speakerId) {
     try { state.rules = (await api("GET", `/speakers/${state.speakerId}/calibrations`)).data.rules; } catch (_) { state.rules = []; }
   }
@@ -605,9 +606,11 @@ screens.transcript = {
 
 const CATEGORY = {
   SUBJECTIVE_QUANTITY: "Vague amount",
+  APPROXIMATE_QUANTITY: "Approximate amount",
   DEICTIC_QUANTITY: "Shown, not said",
-  TIME: "Vague time",
+  TO_TASTE: "To taste",
   JUDGEMENT: "By feel",
+  TIME: "Vague time",
 };
 
 screens.ambiguity = {
@@ -641,7 +644,7 @@ screens.ambiguity = {
           </div>`;
         }).join("")}
         </div>
-        ${state.cues.length === 0 ? `<div class="empty">No vague amounts found. Everything was said clearly!</div>` : ""}`,
+        ${state.cues.length === 0 ? `<div class="empty">${esc(state.cueDetectionMessage || "No ambiguous instructions detected.")}</div>` : ""}`,
       footer: open
         ? `<div class="row"><button class="btn secondary" id="skip">Skip for now</button><button class="btn" id="cal">Calibrate ${open} ›</button></div>`
         : `<button class="btn" id="skip">Build the recipe ›</button>`,

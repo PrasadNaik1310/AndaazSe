@@ -9,8 +9,19 @@ from app.db.session import get_db
 from app.models import AmbiguityCue, Recording
 from app.modules.calibration.service import CalibrationConflict, submit_cue_calibration
 from app.modules.cue_detection.detector import normalize_phrase
-from app.modules.cue_detection.service import cue_context, detect_and_store_cues, list_cues
-from app.schemas.intelligence import CalibrationIn, CalibrationOut, CueDetailOut, CueOut
+from app.modules.cue_detection.service import (
+    cue_audio_bounds,
+    cue_context,
+    detect_and_store_cues,
+    list_cues,
+)
+from app.schemas.intelligence import (
+    CalibrationIn,
+    CalibrationOut,
+    CueDetailOut,
+    CueDetectionOut,
+    CueOut,
+)
 
 router = APIRouter()
 
@@ -18,6 +29,7 @@ router = APIRouter()
 def cue_out(cue: AmbiguityCue) -> CueOut:
     ctx = cue_context(cue)
     ingredient = ctx.ingredient
+    start_ms, end_ms = cue_audio_bounds(cue)
     if cue.calibration_version is not None:
         ingredient = cue.calibration_version.rule.ingredient_key
     return CueOut(
@@ -30,15 +42,28 @@ def cue_out(cue: AmbiguityCue) -> CueOut:
         status=cue.status,
         transcript_segment_id=cue.transcript_segment_id,
         calibration_version_id=cue.calibration_version_id,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        confidence=1.0,
     )
 
 
-@router.post("/recordings/{recording_id}/cues/detect", response_model=list[CueOut])
+@router.post("/recordings/{recording_id}/cues/detect", response_model=CueDetectionOut)
 def detect_recording_cues(recording_id: uuid.UUID, db: Session = Depends(get_db)):
-    """Run (or re-run) cue detection over the stored transcript. Idempotent."""
+    """Detect and persist all cues, explicitly reporting a successful empty result."""
     if db.get(Recording, recording_id) is None:
         return not_found("Recording")
-    return [cue_out(c) for c in detect_and_store_cues(db, recording_id)]
+    cues = [cue_out(c) for c in detect_and_store_cues(db, recording_id)]
+    return CueDetectionOut(
+        recording_id=recording_id,
+        detected=bool(cues),
+        message=(
+            f"Detected {len(cues)} ambiguous instruction(s)."
+            if cues
+            else "No ambiguous instructions detected."
+        ),
+        cues=cues,
+    )
 
 
 @router.get("/recordings/{recording_id}/cues", response_model=list[CueOut])

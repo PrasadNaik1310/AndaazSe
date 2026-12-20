@@ -66,3 +66,38 @@ def test_verb_daal_is_not_lentils_and_intro_is_not_a_step():
     assert [m.ingredient for m in find_ingredients("namak daal do")] == ["salt"]
     assert [m.ingredient for m in find_ingredients("moong dal bhigo do")] == ["lentils"]
     assert not is_actionable("Aaj hum gajar ka halwa banayenge")
+
+
+def test_detects_devanagari_and_subjective_instructions_from_aws_transcript():
+    # Representative original Hindi-script segments from the real AWS Transcribe result.
+    transcript = [
+        "हाँ थोड़ा सा ज्यादा डालना।",
+        "दाल के ऊपर इतना पानी होना चाहिए।",
+        "बस थोड़ी सी हल्दी, नमक भी डाल देना।",
+        "कढ़ाई में थोड़ा सा तेल डालो।",
+        "एक छोटी सी चम्मच के आस पास।",
+        "हल्का सुनहरा होने तक भूनो।",
+        "जितना तुम्हें पसंद हो।",
+        "पानी को पांच मिनट उबालो।",
+    ]
+    detected = [cue for segment in transcript for cue in detect_cues(segment)]
+    phrases = [cue.phrase for cue in detected]
+    assert "थोड़ा सा" in phrases or "थोड़ा" in phrases
+    assert "इतना" in phrases
+    assert "थोड़ी सी" in phrases
+    assert "थोड़ा सा" in phrases or "थोड़ा" in phrases
+    assert "हल्का सुनहरा" in phrases
+    assert "जितना तुम्हें पसंद हो" in phrases
+    assert all(
+        cue.start < cue.end and cue.phrase in transcript[i]
+        for i, segment in enumerate(transcript)
+        for cue in detect_cues(segment)
+    )
+    assert not any("पांच मिनट" in cue.phrase for cue in detected)
+
+
+def test_devanagari_unknown_ingredient_does_not_drop_cue():
+    cues = detect_cues("थोड़ा और डाल दो")
+    assert len(cues) == 1
+    assert cues[0].phrase == "थोड़ा और"
+    assert cues[0].ingredient is None

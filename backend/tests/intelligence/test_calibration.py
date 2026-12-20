@@ -25,7 +25,12 @@ def test_detection_is_idempotent(db):
     first = detect_and_store_cues(db, recording.id)
     second = detect_and_store_cues(db, recording.id)
     assert len(first) == len(second) > 0
-    assert {c.phrase for c in first} >= {"thoda sa", "ek mutthi bhar", "chutki bhar", "itna"}
+    assert {c.phrase.lower() for c in first} >= {
+        "thoda sa",
+        "ek mutthi bhar",
+        "chutki bhar",
+        "itna",
+    }
 
 
 def test_first_calibration_creates_rule_and_version(db):

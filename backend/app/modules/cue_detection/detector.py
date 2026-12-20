@@ -16,7 +16,28 @@ from app.modules.cue_detection import lexicon
 # Bare intensifiers are only quantity cues when an ingredient follows closely
 # ("thoda namak" yes, "thoda pakne do" no).
 WEAK_VARIANTS = frozenset(
-    {"thoda", "thodi", "thode", "zara", "itna", "itni", "itne", "aise", "aisa"}
+    {
+        "thoda",
+        "thodi",
+        "thode",
+        "zara",
+        "itna",
+        "itni",
+        "itne",
+        "aise",
+        "aisa",
+        "थोड़ा",
+        "थोड़ी",
+        "थोड़े",
+        "थोड़ा",
+        "थोड़ी",
+        "थोड़े",
+        "इतना",
+        "इतनी",
+        "इतने",
+        "ऐसा",
+        "ऐसे",
+    }
 )
 WEAK_LOOKAHEAD_WORDS = 3
 INGREDIENT_WINDOW_CHARS = 40
@@ -58,7 +79,9 @@ def _alternation(words) -> str:
 @lru_cache
 def _phrase_regex() -> re.Pattern[str]:
     variants = [v for _, vs in lexicon.AMBIGUOUS_PHRASES.values() for v in vs]
-    return re.compile(rf"\b(?:{_alternation(variants)})\b", re.IGNORECASE)
+    # Exclude Devanagari punctuation (U+0964/U+0965) from the word character class.
+    boundary = r"[\w\u0900-\u0963]"
+    return re.compile(rf"(?<!{boundary})(?:{_alternation(variants)})(?!{boundary})", re.IGNORECASE)
 
 
 @lru_cache
@@ -71,7 +94,8 @@ def _variant_to_key() -> dict[str, str]:
 @lru_cache
 def _ingredient_regex() -> re.Pattern[str]:
     variants = [v for vs in lexicon.INGREDIENTS.values() for v in vs]
-    return re.compile(rf"\b(?:{_alternation(variants)})\b", re.IGNORECASE)
+    boundary = r"[\w\u0900-\u0963]"
+    return re.compile(rf"(?<!{boundary})(?:{_alternation(variants)})(?!{boundary})", re.IGNORECASE)
 
 
 @lru_cache
@@ -93,7 +117,7 @@ def _norm(text: str) -> str:
 def normalize_phrase(phrase: str) -> str:
     """Map any spoken variant to its phrase_key; unknown phrases get a slug."""
     norm = _norm(phrase)
-    return _variant_to_key().get(norm) or re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+    return _variant_to_key().get(norm) or re.sub(r"[^\w]+", "_", norm, flags=re.UNICODE).strip("_")
 
 
 def category_for_phrase_key(phrase_key: str) -> str:
@@ -123,13 +147,25 @@ def extract_context(text: str) -> str | None:
 
 
 def _nearest_ingredient(
-    mentions: list[IngredientMention], start: int, end: int
+    mentions: list[IngredientMention], start: int, end: int, text: str
 ) -> IngredientMention | None:
     """Prefer the ingredient right after the cue ("thoda sa namak"), else right before."""
-    after = [m for m in mentions if m.start >= end and m.start - end <= INGREDIENT_WINDOW_CHARS]
+    after = [
+        m
+        for m in mentions
+        if m.start >= end
+        and m.start - end <= INGREDIENT_WINDOW_CHARS
+        and not re.search(r"[।.!?;\n]", text[end : m.start])
+    ]
     if after:
         return min(after, key=lambda m: m.start)
-    before = [m for m in mentions if m.end <= start and start - m.end <= INGREDIENT_WINDOW_CHARS]
+    before = [
+        m
+        for m in mentions
+        if m.end <= start
+        and start - m.end <= INGREDIENT_WINDOW_CHARS
+        and not re.search(r"[।.!?;\n]", text[m.end : start])
+    ]
     return max(before, key=lambda m: m.end) if before else None
 
 
@@ -148,14 +184,14 @@ def detect_cues(text: str) -> list[DetectedCue]:
     lookup = _variant_to_key()
     cues: list[DetectedCue] = []
     for match in _phrase_regex().finditer(text):
-        surface = _norm(match.group(0))
-        key = lookup[surface]
-        weak = surface in WEAK_VARIANTS or lexicon.AMBIGUOUS_PHRASES[key][0] == (
-            lexicon.DEICTIC_QUANTITY
-        )
+        surface = match.group(0)
+        key = lookup[_norm(surface)]
+        weak = _norm(surface) in {
+            _norm(value) for value in WEAK_VARIANTS
+        } or lexicon.AMBIGUOUS_PHRASES[key][0] == (lexicon.DEICTIC_QUANTITY)
         if weak and not _ingredient_follows_closely(text, match.end(), mentions):
             continue
-        ingredient = _nearest_ingredient(mentions, match.start(), match.end())
+        ingredient = _nearest_ingredient(mentions, match.start(), match.end(), text)
         cues.append(
             DetectedCue(
                 phrase=surface,
@@ -167,6 +203,30 @@ def detect_cues(text: str) -> list[DetectedCue]:
                 context_key=context,
             )
         )
+    # Sensory checkpoints are also recognized by grammatical context ("until ...",
+    # "jab tak ..."), so detection is not limited to a fixed phrase list.
+    for pattern in lexicon.CHECKPOINT_PATTERNS:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            if any(match.start() < cue.end and cue.start < match.end() for cue in cues):
+                continue
+            surface = match.group(0).strip()
+            if not surface:
+                continue
+            start = match.start() + len(match.group(0)) - len(match.group(0).lstrip())
+            end = start + len(surface)
+            ingredient = _nearest_ingredient(mentions, start, end, text)
+            cues.append(
+                DetectedCue(
+                    phrase=surface,
+                    phrase_key=normalize_phrase(surface),
+                    category=lexicon.JUDGEMENT,
+                    start=start,
+                    end=end,
+                    ingredient=ingredient.ingredient if ingredient else None,
+                    context_key=context,
+                )
+            )
+    cues.sort(key=lambda cue: cue.start)
     return cues
 
 
@@ -175,7 +235,7 @@ def find_stated_quantities(text: str) -> list[StatedQuantity]:
     mentions = find_ingredients(text)
     stated: list[StatedQuantity] = []
     for m in _stated_regex().finditer(text):
-        ingredient = _nearest_ingredient(mentions, m.start(), m.end())
+        ingredient = _nearest_ingredient(mentions, m.start(), m.end(), text)
         if ingredient is None:
             continue
         num = _norm(m.group("num"))
