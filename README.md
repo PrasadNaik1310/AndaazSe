@@ -4,6 +4,10 @@ Andaaz Se is an audio-first cooking assistant. A cook records or selects an audi
 backend stores it in S3, AWS Transcribe creates a timestamped transcript, and the app uses that
 transcript for ambiguity review and recipe/cooking screens.
 
+The original product concept was a mobile app. Because of time constraints, this submission uses
+a web-based mobile simulator instead of a native mobile application. The repository's Git commit
+history shows how the project came together.
+
 ## Project layout
 
 - `backend/` — FastAPI API, PostgreSQL persistence, S3 upload flow, transcription, cue detection,
@@ -104,6 +108,18 @@ in source files or committed `.env` files.
 - **Transcription polling has a fixed window.** The frontend checks every three seconds and stops
   after roughly ten minutes. Longer jobs require another status request; polling does not continue
   in the background.
+
+## Planned capabilities
+
+These are planned product capabilities and are not currently implemented:
+
+- Real-time notifications when human clarification is required.
+- Image-based cooking checkpoint verification.
+- Calibration learning from repeated cooking sessions.
+- Complete audio evidence linking for every recipe step.
+- Automatic speaker diarization for recordings with multiple speakers.
+- PDF recipe export and recipe sharing.
+- Automatic unit normalization.
 
 ## Checks
 
