@@ -58,10 +58,11 @@ function toast(msg, ms = 2600) {
 
 class ApiError extends Error {
   constructor(status, body) {
-    super(body?.error?.message || body?.detail || `HTTP ${status}`);
+    const d = body?.detail;
+    super(body?.error?.message || (typeof d === "string" ? d : d?.code || (Array.isArray(d) ? d[0]?.msg : null)) || `HTTP ${status}`);
     this.status = status;
     this.body = body;
-    this.code = body?.error?.code;
+    this.code = body?.error?.code || body?.detail?.code;
   }
 }
 
@@ -197,14 +198,14 @@ screens.home = {
         <li>You listen and confirm how much they really mean, once.</li>
         <li>You get a recipe with honest labels, and a step-by-step cooking mode.</li>
       </ol>
-      ${isDemo() ? `<button class="btn secondary" style="margin-top:16px" data-act="sample">▶ Try with Dadi's gajar ka halwa</button>` : ""}`,
+      <button class="btn secondary" style="margin-top:16px" data-act="sample">▶ ${isDemo() ? "Try with Dadi's gajar ka halwa" : "Load sample recording (live backend)"}</button>`,
   }),
   mount() {
     on("#spk", "input", (e) => { state.speakerName = e.target.value; LS.setItem("az.speakerName", e.target.value); });
     on('[data-act="record"]', "click", () => go("record"));
     on('[data-act="upload"]', "click", () => go("upload"));
     on('[data-act="settings"]', "click", openSettings);
-    on('[data-act="sample"]', "click", () => { state.audioBlob = null; state.audioUrl = null; go("processing"); });
+    on('[data-act="sample"]', "click", () => { state.audioBlob = null; state.audioUrl = null; state.seed = !isDemo(); go("processing"); });
   },
 };
 
@@ -447,35 +448,68 @@ async function runProcessing() {
     return;
   }
   try {
-    if (!state.audioBlob) throw new Error("Record or upload audio first, or use demo data.");
-    if (!state.speakerId) {
-      const { data } = await api("POST", "/speakers", { display_name: state.speakerName || "Dadi" });
+    if (state.seed) {
+      // Sample recording seeded in the database: no S3 / Transcribe needed.
+      const { data } = await api("POST", "/demo/seed" + (state.speakerId ? `?speaker_id=${state.speakerId}` : ""));
       state.speakerId = data.speaker_id;
+      state.recordingId = data.recording_id;
       LS.setItem("az.speakerId", state.speakerId);
-    }
-    setProc(0, 5);
-    const fd = new FormData();
-    fd.append("speaker_id", state.speakerId);
-    fd.append("audio_file", state.audioBlob, state.audioBlob.name || "recording.webm");
-    const { data } = await api("POST", "/recordings", fd, true);
-    state.recordingId = data.recording_id;
-    state.jobId = data.job_id;
-    setProc(1, 15);
-    if (state.jobId) {
-      for (let tries = 0; tries < 300; tries++) {
-        const { data: job } = await api("GET", `/jobs/${state.jobId}`);
-        if (job.status === "FAILED") throw new Error(job.error?.message || job.error || "Processing failed");
-        const idx = STAGES.findIndex(([k]) => k === job.stage);
-        if (job.status === "COMPLETED" || job.stage === "RECIPE_RECONSTRUCTION" || job.stage === "COMPLETED") break;
-        setProc(idx < 0 ? 1 : idx, Math.max(15, job.progress || 0));
-        await sleep(1500);
+      state.audioBlob = null; state.audioUrl = null;
+      for (let i = 0; i < 3; i++) { setProc(i, 10 + i * 25); await sleep(400); }
+    } else {
+      if (!state.audioBlob) throw new Error("Record or upload audio first, or use demo data.");
+      await ensureSpeaker();
+      // 1. presigned upload (Prasad's flow): create -> PUT to S3 -> complete
+      const type = (state.audioBlob.type || "audio/webm").split(";")[0].toLowerCase();
+      const ext = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/mpeg": "mp3", "audio/mp3": "mp3",
+        "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/ogg": "ogg", "audio/aac": "aac" }[type] || "webm";
+      const filename = `recording.${ext}`;
+      const { data: up } = await api("POST", "/recordings", {
+        speaker_id: state.speakerId, filename, content_type: type, file_size_bytes: state.audioBlob.size,
+      });
+      state.recordingId = up.recording_id;
+      setProc(0, 10);
+      const headers = { ...up.upload_headers };
+      delete headers["Content-Length"]; // browsers set this themselves
+      let put;
+      try {
+        put = await fetch(up.upload_url, { method: "PUT", headers, body: state.audioBlob });
+      } catch (_) {
+        throw new Error("Upload to S3 was blocked. The bucket needs a CORS rule allowing PUT from http://localhost:5173.");
+      }
+      if (!put.ok) throw new Error(`S3 upload failed (${put.status})`);
+      setProc(1, 25);
+      await api("POST", `/recordings/${state.recordingId}/complete`);
+      // 2. transcription with AWS Transcribe, poll until segments are stored
+      setProc(2, 35);
+      await api("POST", `/recordings/${state.recordingId}/transcribe`);
+      for (let i = 0; ; i++) {
+        if (i > 200) throw new Error("Transcription is taking too long");
+        const { data: t } = await api("GET", `/recordings/${state.recordingId}/transcription`);
+        if (t.status === "COMPLETED") break;
+        if (t.status === "FAILED") throw new Error(t.failure_reason || "Transcription failed");
+        setProc(2, Math.min(75, 35 + i * 2));
+        await sleep(3000);
       }
     }
+    // 3. cue detection (idempotent)
+    setProc(3, 85);
+    await api("POST", `/recordings/${state.recordingId}/cues/detect`);
+    state.seed = false;
     setProc(STAGES.length, 100);
   } catch (e) {
-    setProc(proc.stage, proc.progress, e.message + (e.status === 404 ? " (endpoint not deployed yet)" : ""));
+    setProc(proc.stage, proc.progress, e.message);
   }
   proc.running = false;
+}
+
+async function ensureSpeaker() {
+  if (state.speakerId) {
+    try { await api("GET", `/speakers/${state.speakerId}`); return; } catch (e) { if (e.status !== 404) throw e; }
+  }
+  const { data } = await api("POST", "/speakers", { display_name: state.speakerName || "Dadi" });
+  state.speakerId = data.speaker_id;
+  LS.setItem("az.speakerId", state.speakerId);
 }
 
 /* ---------------- data loaders ---------------- */
