@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     s3_bucket_name: str | None = None
     max_audio_file_size_bytes: int = 50 * 1024 * 1024
     s3_presigned_url_expiry_seconds: int = 900
+    # Recipe intelligence: "bedrock" uses Claude on Amazon Bedrock to phrase steps in
+    # English; "rules" (the default) is fully offline and deterministic.
+    recipe_llm_provider: str = "rules"
+    bedrock_region: str | None = None
+    bedrock_model_id: str = "anthropic.claude-opus-5-5"
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://localhost:5173"]
     )
